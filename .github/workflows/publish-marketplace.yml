@@ -23,7 +23,7 @@ concurrency: { group: publish-marketplace, cancel-in-progress: false }
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: marketplace
     timeout-minutes: 60
     permissions: { id-token: write, contents: read }
