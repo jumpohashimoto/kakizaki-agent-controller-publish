@@ -4,10 +4,10 @@
   "private": true,
   "description": "公開専用の GitHub リポジトリで Marketplace（vsce）と Open VSX（ovsx）へ公開する CLI の固定（lockfile 付き）。正本は GitLab のリポジトリの src/github-actions/。docs/PUBLISHING.md §5.1",
   "dependencies": {
-    "@vscode/vsce": "4.1.0",
-    "ovsx": "1.3.0"
+    "@vscode/vsce": "4.1.1",
+    "ovsx": "1.4.0"
   },
   "overrides": {
-    "minimatch": "11.0.3"
+    "minimatch": "11.0.10"
   }
 }
