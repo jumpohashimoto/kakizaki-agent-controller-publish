@@ -92,7 +92,7 @@ export async function publishVersion(deps, { version }) {
       vsixPath,
       '--skip-duplicate',
     ],
-    { inherit: true },
+    { inherit: true, oidc: true },
   );
   if (status !== 0) throw new Error(`vsce publish が失敗しました（終了コード ${status}）`);
   deps.log(`${PUBLISHER}.${EXTENSION_NAME}@${version} を公開しました`);
