@@ -65,7 +65,7 @@ export async function publishVersion(deps, { version }) {
   const { status } = await deps.run(
     'npx',
     ['--no-install', 'ovsx', 'publish', vsixPath, '--trusted-publishing', '--skip-duplicate'],
-    { inherit: true },
+    { inherit: true, oidc: true },
   );
   if (status !== 0) throw new Error(`ovsx publish が失敗しました（終了コード ${status}）`);
   deps.log(`${PUBLISHER}.${EXTENSION_NAME}@${version} を公開しました`);
