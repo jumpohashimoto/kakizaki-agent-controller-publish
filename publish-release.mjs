@@ -54,6 +54,9 @@ const CHILD_ENV_ALLOWLIST = Object.freeze([
   'LC_ALL',
   'CI',
   'GITHUB_ACTIONS',
+]);
+/** ID トークンの発行を要求する変数。公開の資格に交換できるため、vsce・ovsx（公開）にだけ渡す */
+const OIDC_ENV_ALLOWLIST = Object.freeze([
   'ACTIONS_ID_TOKEN_REQUEST_URL',
   'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
 ]);
@@ -88,7 +91,7 @@ const USAGE =
  *   makeDirectory: (directory: string) => void,
  *   writeFile: (file: string, data: Uint8Array) => void,
  *   readFile: (file: string) => Buffer,
- *   run: (command: string, args: readonly string[], options?: {inherit?: boolean}) => Promise<{status: number, stdout: string}>,
+ *   run: (command: string, args: readonly string[], options?: {inherit?: boolean, oidc?: boolean}) => Promise<{status: number, stdout: string}>,
  * }} Deps
  * @typedef {{
  *   publish: (deps: Deps, options: {version: string}) => Promise<unknown>,
@@ -107,6 +110,24 @@ function readOption(argv, name) {
   return value === undefined || value.startsWith('--') ? undefined : value;
 }
 
+/** 受け付けるオプション（どれも値を 1 つ取る） */
+const VALUE_OPTIONS = ['--version', '--wait-minutes'];
+
+/**
+ * コマンドの後ろが、知っているオプションと値の組だけで重複も無いことを確かめる。
+ * @param {readonly string[]} rest
+ */
+function assertKnownOptions(rest) {
+  const seen = new Set();
+  for (let index = 0; index < rest.length; index += 2) {
+    const name = rest[index] ?? '';
+    if (!VALUE_OPTIONS.includes(name) || seen.has(name) || readOption(rest, name) === undefined) {
+      throw new Error(`引数が正しくありません: ${name}。${USAGE}`);
+    }
+    seen.add(name);
+  }
+}
+
 /**
  * 引数を検証する（版は x.y.z だけ。値をシェルや URL に渡す前に形を固定する）。
  * @param {readonly string[]} argv
@@ -115,6 +136,7 @@ function readOption(argv, name) {
 export function parseArguments(argv) {
   const [command = ''] = argv;
   if (!COMMANDS.includes(command)) throw new Error(USAGE);
+  assertKnownOptions(argv.slice(1));
   const version = readOption(argv, '--version');
   if (version === undefined) throw new Error(`--version が必要です。${USAGE}`);
   if (!VERSION_PATTERN.test(version)) {
@@ -200,7 +222,18 @@ function retryWaitMs(response, attempt, nowMs) {
 }
 
 /**
- * 429（Retry-After を尊重）・502/503/504・通信の失敗を、短いバックオフで 3 回まで試す。待ちが長い 429 はジョブの時間に収めるため
+ * 本文を受信し切った応答にして返す（受信中の切断・時間切れを、呼び出し側でなく 1 回の試行の失敗にする）。本文の無い応答はそのまま。
+ * @param {Response} response
+ * @returns {Promise<Response>}
+ */
+async function receiveBody(response) {
+  if (response.body === null) return response;
+  const { status, statusText, headers } = response;
+  return new Response(await response.arrayBuffer(), { status, statusText, headers });
+}
+
+/**
+ * 429（Retry-After を尊重）・502/503/504・通信の失敗（本文の受信中を含む）を、短いバックオフで 3 回まで試す。待ちが長い 429 はジョブの時間に収めるため
  * 待たずにその応答を返す（呼び出し側が失敗にし、`gh run rerun` で補う）。最後の応答（失敗でも）はそのまま返す。
  * @param {Deps} deps
  * @param {string} url
@@ -213,7 +246,7 @@ export async function fetchWithRetry(deps, url, init = {}) {
     /** @type {Response} */
     let response;
     try {
-      response = await request(deps, url, init);
+      response = await receiveBody(await request(deps, url, init));
     } catch (error) {
       if (isLast) throw error;
       deps.log(`${url} へ接続できません（${messageOf(error)}）。再試行します`);
@@ -231,13 +264,16 @@ export async function fetchWithRetry(deps, url, init = {}) {
 
 /**
  * 子プロセス（unzip・vsce・ovsx）へ渡す環境変数。許可リストのものだけ（無い変数は作らない）。
+ * ID トークンの要求用の変数は公開（vsce・ovsx）のときだけ渡し、unzip のような読み取りの子プロセスへは渡さない。
  * @param {Record<string, string | undefined>} env
+ * @param {{withOidc?: boolean}} [options]
  * @returns {Record<string, string>}
  */
-export function childProcessEnv(env) {
+export function childProcessEnv(env, { withOidc = false } = {}) {
   /** @type {Record<string, string>} */
   const picked = {};
-  for (const name of CHILD_ENV_ALLOWLIST) {
+  const names = withOidc ? [...CHILD_ENV_ALLOWLIST, ...OIDC_ENV_ALLOWLIST] : CHILD_ENV_ALLOWLIST;
+  for (const name of names) {
     const value = env[name];
     if (value !== undefined) picked[name] = value;
   }
@@ -274,6 +310,7 @@ export async function waitForRelease(deps, { version, waitMinutes }) {
         rateLimitedCount = 0;
       }
     } catch (error) {
+      rateLimitedCount = 0;
       deps.log(`GitLab Release を確認できません（${messageOf(error)}）。待ちを続けます`);
     }
     if (deps.nowMs() + delayMs > deadline) {
@@ -554,10 +591,11 @@ function realDeps() {
     makeDirectory: (directory) => mkdirSync(directory, { recursive: true }),
     writeFile: (file, data) => writeFileSync(file, data),
     readFile: (file) => readFileSync(file),
-    run: (command, args, { inherit = false } = {}) =>
+    run: (command, args, { inherit = false, oidc = false } = {}) =>
       new Promise((resolve, reject) => {
         const child = spawn(command, args, {
-          env: childProcessEnv(process.env),
+          // ID トークンの要求用の変数は、公開（vsce・ovsx）の起動だけに渡す（oidc: true）。既定では渡さない
+          env: childProcessEnv(process.env, { withOidc: oidc }),
           stdio: ['ignore', inherit ? 'inherit' : 'pipe', 'inherit'],
         });
         let stdout = '';
